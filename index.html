@@ -1,0 +1,516 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cutaway 3D</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;max-width:560px;padding:16px;background:#17130f;color:#f4ede4;font-family:system-ui,sans-serif}
+h1{margin:0;font-size:24px}h2{font-size:17px;margin:0 0 8px}p{color:#b3a595;font-size:14px;line-height:1.45}
+section{background:#211b16;border:1px solid #3a3027;border-radius:16px;padding:14px;margin:12px 0}
+textarea,input,select{width:100%;background:#120f0c;color:#f4ede4;border:1px solid #3a3027;border-radius:10px;padding:11px;font-size:14px;margin-top:6px}
+textarea{height:200px;font-family:monospace;font-size:12px}
+button{background:#2b231d;color:#f4ede4;border:1px solid #3a3027;border-radius:10px;padding:12px 14px;font-size:15px;margin:6px 4px 0 0}
+button.on,button.main{background:#ffd21f;color:#17130f;font-weight:700}button.main{width:100%}button:disabled{opacity:.4}
+canvas{width:100%;display:block;border-radius:12px;margin-top:10px;background:#000}
+#status{color:#ffd21f;font-weight:700}#line{font-size:18px;color:#fff}
+a.dl{display:block;text-align:center;background:#3fbf6f;color:#08210f;padding:14px;border-radius:10px;font-weight:700;margin-top:10px;text-decoration:none}
+</style></head><body>
+<h1>Cutaway 3D Shorts</h1>
+<section><h2>1. Topic</h2>
+<p>Ready topic chunein:</p><select id="preset"></select>
+<input id="topic" placeholder="Apna topic likhein (e.g. hidden cabin in snow)">
+<button id="guide">Copy AI guide</button><button id="paste">Paste script</button>
+<textarea id="script"></textarea></section>
+<section><h2>2. Language</h2>
+<button class="lang on" data-l="en-US">English</button><button class="lang" data-l="de-DE">German</button><button class="lang" data-l="fr-FR">French</button></section>
+<section><h2>3. Voice (phone ki apni awaz)</h2>
+<button class="main" id="gen">🔊 Voice banayein aur sunein</button>
+<p>Awaz phone ki Text-to-speech se banti hai aur video ke andar jati hai.</p>
+<button id="mine" hidden></button><button id="stop" hidden></button><p id="line"></p><div id="listen"></div></section>
+<section><h2>4. Video</h2>
+<button class="main" id="make">⬇ Video banayein</button>
+<button class="main" id="save" disabled>💾 Save to phone</button>
+<p>Video banne ke baad ye button on hoga.</p>
+<button id="preview">▶ Preview</button>
+<p id="status"></p><div id="out"></div><canvas id="c" width="720" height="1280"></canvas></section>
+<script>
+const $=id=>document.getElementById(id),status=t=>$('status').textContent=t;
+const out=$('c'),g=out.getContext('2d'),glc=document.createElement('canvas');glc.width=720;glc.height=1280;
+const gl=glc.getContext('webgl',{antialias:true,preserveDrawingBuffer:true});
+if(!gl)status('Is phone/browser mein 3D (WebGL) nahi chal raha. Chrome use karein.');
+
+/* ===== tiny 3D engine ===== */
+const VS=`attribute vec3 p,n;uniform mat4 P,M;varying vec3 N,W;void main(){vec4 w=M*vec4(p,1.);W=w.xyz;N=mat3(M)*n;gl_Position=P*w;}`;
+const FS=`precision highp float;uniform vec3 col,sun,fog;uniform float soil,glow,alpha,fireOn;varying vec3 N,W;
+float h(vec3 v){return fract(sin(dot(v,vec3(12.9898,78.233,37.719)))*43758.5453);}
+void main(){vec3 n=normalize(N);float d=max(dot(n,sun),0.);float hemi=.5+.5*n.y;vec3 c=col;
+if(soil>.5){float a=h(floor(W*24.)),b=h(floor(W*9.));c*=.95+.09*b;c*=1.+.07*sin(W.y*7.+sin(W.x*2.3)*2.);if(a>.95)c*=.6;else if(a<.025)c*=1.3;c*=clamp(1.+W.y*.075,.45,1.);}
+vec3 l=c*(.34+.22*hemi+.68*d)+c*glow;
+if(fireOn>0.&&W.z<.1&&W.y<-1.){float r=length(W-vec3(1.67,-4.1,-.9));l+=vec3(1.,.5,.12)*fireOn*max(0.,1.-r/3.)*.35;}
+float f=clamp((-W.z-5.)/30.,0.,.75);gl_FragColor=vec4(mix(l,fog,f),alpha);}`;
+function shader(t,s){const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);if(!gl.getShaderParameter(o,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(o));return o}
+const pr=gl.createProgram();gl.attachShader(pr,shader(gl.VERTEX_SHADER,VS));gl.attachShader(pr,shader(gl.FRAGMENT_SHADER,FS));gl.linkProgram(pr);gl.useProgram(pr);
+const U={};['P','M','col','sun','fog','soil','glow','alpha','fireOn'].forEach(n=>U[n]=gl.getUniformLocation(pr,n));
+const aP=gl.getAttribLocation(pr,'p'),aN=gl.getAttribLocation(pr,'n');gl.enableVertexAttribArray(aP);gl.enableVertexAttribArray(aN);
+const sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]],add=(a,b)=>[a[0]+b[0],a[1]+b[1],a[2]+b[2]],mul=(a,s)=>[a[0]*s,a[1]*s,a[2]*s];
+const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],norm=a=>mul(a,1/(Math.hypot(...a)||1));
+function mesh(data){const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(data),gl.STATIC_DRAW);return{b,n:data.length/6}}
+function tri(d,a,b,c,na,nb,nc){if(!na){na=nb=nc=norm(cross(sub(b,a),sub(c,a)))}d.push(...a,...na,...b,...nb,...c,...nc)}
+function lathe(rings,seg,smooth){ // rings: [radius,height] bottom to top
+  const d=[],pt=(r,y,i)=>{const a=i/seg*Math.PI*2;return[r*Math.cos(a),y,-r*Math.sin(a)]};
+  for(let k=0;k<rings.length-1;k++){const[r0,y0]=rings[k],[r1,y1]=rings[k+1];
+    for(let i=0;i<seg;i++){const a=pt(r0,y0,i),b=pt(r0,y0,i+1),c=pt(r1,y1,i+1),e=pt(r1,y1,i);
+      const N=v=>smooth==='sphere'?norm(v):norm([v[0],0,v[2]]);
+      if(smooth){tri(d,a,b,c,N(a),N(b),N(c));tri(d,a,c,e,N(a),N(c),N(e))}else{if(r0)tri(d,a,b,c);if(r1)tri(d,a,c,e)}}}
+  return mesh(d)}
+const sphereRings=n=>[...Array(n+1)].map((_,i)=>{const a=-Math.PI/2+Math.PI*i/n;return[Math.cos(a),Math.sin(a)]});
+const BALL=lathe(sphereRings(12),18,'sphere'),ROCK=lathe(sphereRings(4),7,false),CYL=lathe([[0,0],[1,0],[1,1],[0,1]],14,false),
+      ROUND=lathe([[1,0],[1,1]],14,true),CONE=lathe([[0,0],[1,0],[0,1]],8,false),TAPER=lathe([[1,0],[1.06,.3],[.74,1]],18,true);
+const BOX=(()=>{const d=[],v=(x,y,z)=>[x-.5,y-.5,z-.5];
+  [[[0,0,1],[1,0,1],[1,1,1],[0,1,1]],[[1,0,0],[0,0,0],[0,1,0],[1,1,0]],[[1,0,1],[1,0,0],[1,1,0],[1,1,1]],[[0,0,0],[0,0,1],[0,1,1],[0,1,0]],[[0,1,1],[1,1,1],[1,1,0],[0,1,0]],[[0,0,0],[1,0,0],[1,0,1],[0,0,1]]]
+  .forEach(f=>{const[a,b,c,e]=f.map(q=>v(...q));tri(d,a,b,c);tri(d,a,c,e)});return mesh(d)})();
+const hex=c=>[1,3,5].map(i=>parseInt(c.slice(i,i+2),16)/255);
+function put(m,M,c,o={}){gl.bindBuffer(gl.ARRAY_BUFFER,m.b);gl.vertexAttribPointer(aP,3,gl.FLOAT,false,24,0);gl.vertexAttribPointer(aN,3,gl.FLOAT,false,24,12);
+  gl.uniformMatrix4fv(U.M,false,M);gl.uniform3fv(U.col,hex(c));gl.uniform1f(U.soil,o.soil||0);gl.uniform1f(U.glow,o.glow||0);gl.uniform1f(U.alpha,o.alpha??1);gl.drawArrays(gl.TRIANGLES,0,m.n)}
+// position, size, turn around z
+function at(m,x,y,z,sx,sy,sz,c,rz=0,o){const C=Math.cos(rz),S=Math.sin(rz);put(m,[C*sx,S*sx,0,0,-S*sy,C*sy,0,0,0,0,sz,0,x,y,z,1],c,o)}
+const box=(x0,x1,y0,y1,z0,z1,c,o)=>at(BOX,(x0+x1)/2,(y0+y1)/2,(z0+z1)/2,x1-x0,y1-y0,z1-z0,c,0,o);
+const ball=(p,r,c,o)=>at(BALL,...p,r,r,r,c,0,o);
+function stick(a,b,r,c,caps=true,o){const d=sub(b,a),l=Math.hypot(...d);if(l<1e-4)return;const u=mul(d,1/l);
+  const x=norm(cross(u,Math.abs(u[2])<.9?[0,0,1]:[1,0,0])),z=cross(x,u);
+  put(caps?ROUND:CYL,[x[0]*r,x[1]*r,x[2]*r,0,...d,0,z[0]*r,z[1]*r,z[2]*r,0,...a,1],c,o);if(caps){ball(a,r,c,o);ball(b,r,c,o)}}
+
+/* ===== backgrounds ===== */
+const rnd=i=>{const x=Math.sin(i*127.1+3.7)*43758.5453;return x-Math.floor(x)};
+const BG={
+ forest:{sky:['#7fb6d9','#dcecd9'],fog:'#9cc29a',ground:'#3d7a22',soil:['#6b3814','#4e260c','#3a2616'],hill:'#4f8a3a',tree:'leaf',grass:'#6cae2e'},
+ jungle:{sky:['#5f9e8e','#cfe6c0'],fog:'#5f8f5a',ground:'#2c6a1c',soil:['#5a3010','#42200a','#2f1f12'],hill:'#2f6b33',tree:'palm',grass:'#4e9a28'},
+ desert:{sky:['#79bde6','#f6e3bd'],fog:'#e8cd97',ground:'#d9b266',soil:['#b57a32','#8d5522','#6a3b1c'],hill:'#d3aa62',tree:'cactus',grass:null},
+ snow:{sky:['#8fb0cc','#e7eff6'],fog:'#dbe7f2',ground:'#eef4fa',soil:['#6d4a33','#4e3526','#3b2d27'],hill:'#cddbe8',tree:'pine',grass:null},
+ mountain:{sky:['#5d9bd6','#d8e9f4'],fog:'#b3c6d4',ground:'#6a8a45',soil:['#6e5238','#4f3b2b','#3c342e'],hill:'#77808a',tree:'pine',grass:'#86a84a'},
+ beach:{sky:['#47a9e3','#c8eefc'],fog:'#bfe6f0',ground:'#ead292',soil:['#c79a52','#9c7036','#6f4e2a'],hill:'#2f93bd',tree:'palm',grass:null},
+ night:{sky:['#070d24','#26345c'],fog:'#16203c',ground:'#25452f',soil:['#4a2a18','#331c10','#241812'],hill:'#1d3140',tree:'pine',grass:'#38603a'},
+ city:{sky:['#8fc4ea','#e9eef2'],fog:'#c8d2da',ground:'#6f9a48',soil:['#6b4a2e','#4e3622','#3a2c20'],hill:'#8a98a8',tree:'building',grass:'#7cac48'}
+};
+function tree(kind,x,z,s,i){
+  if(kind==='leaf'){stick([x,0,z],[x,2.1*s,z],.17*s,'#5a3010',false);[[0,2.6,0,.95],[-.55,2.2,.2,.65],[.6,2.3,-.1,.7],[.1,3.3,0,.65]].forEach(([a,b,c,r],k)=>at(ROCK,x+a*s,b*s,z+c*s,r*s,r*s*.85,r*s,['#1f6a22','#2b7d25','#175a1e'][(i+k)%3],i+k))}
+  if(kind==='pine'){stick([x,0,z],[x,.8*s,z],.14*s,'#4a2a12',false);for(let k=0;k<3;k++){at(CONE,x,(.6+k*.75)*s,z,(.95-k*.22)*s,1.3*s,(.95-k*.22)*s,'#1f5a3a')}}
+  if(kind==='palm'){stick([x,0,z],[x+.25*s,2.6*s,z],.13*s,'#7a5128',false);for(let k=0;k<7;k++){const a=k*.9;stick([x+.25*s,2.6*s,z],[x+.25*s+Math.cos(a)*1.2*s,(2.5+Math.sin(a)*.5)*s,z+Math.sin(a*2)*.5],.11*s,k%2?'#2f8f2c':'#49a834')}}
+  if(kind==='cactus'){const c='#3f7f3a';stick([x,0,z],[x,1.7*s,z],.2*s,c);stick([x,.8*s,z],[x-.45*s,.8*s,z],.12*s,c);stick([x-.45*s,.8*s,z],[x-.45*s,1.35*s,z],.12*s,c);stick([x,1.1*s,z],[x+.4*s,1.1*s,z],.1*s,c);stick([x+.4*s,1.1*s,z],[x+.4*s,1.5*s,z],.1*s,c)}
+  if(kind==='building'){const h=(1.8+rnd(i)*3)*s;box(x-.6,x+.6,0,h,z-.5,z,['#b9654a','#7e91a8','#d9c39a'][i%3]);for(let a=0;a<3;a++)for(let b=.4;b<h-.4;b+=.55)box(x-.45+a*.36,x-.25+a*.36,b,b+.3,z,z+.02,'#ffe9a3',{glow:.3})}
+}
+function scenery(b,name,t){
+  box(-14,14,-.3,0,-34,-1.5,b.ground);
+  for(let i=0;i<7;i++)at(ROCK,-12+i*4+rnd(i)*2,-.4,-24-rnd(i+4)*5,3.5+rnd(i+9)*2,(name==='mountain'?5:2)+rnd(i+2)*2,3,b.hill,i);
+  if(name==='mountain')for(let i=0;i<3;i++)at(CONE,-6+i*6,0,-30,4,8+i%2*2,3,'#6f7885');
+  if(name==='beach')box(-14,14,0,.03,-34,-13,'#2f9fc4',{glow:.1});
+  const spots=[[-3.1,-4,1.1],[2.9,-5,1.2],[-1.2,-9,1],[1.1,-11,1.05],[-4.4,-10,1.2],[4.6,-9,1],[-2.6,-15,1.1],[3.4,-16,1.2],[.2,-18,1]];
+  spots.forEach(([x,z,s],i)=>{if(b.tree!=='cactus'||i%2===0)tree(b.tree,x,z,s,i)});
+  for(let i=0;i<14;i++){const x=-5+rnd(i+20)*10,z=-2-rnd(i+50)*10;at(ROCK,x,.08,z,.15+rnd(i)*.25,.13+rnd(i+1)*.2,.2,i%3?(b.grass||'#a59c8a'):'#9a958a',i)}
+  if(b.grass)for(let i=0;i<110;i++){const x=-3.6+rnd(i+100)*7.2,z=-1.6-rnd(i+300)*4;at(CONE,x,0,z,.045,.22+rnd(i+5)*.28,.045,i%3?b.grass:'#a6c94a',(rnd(i+8)-.5)*.7+Math.sin(t*1.5+i)*.05)}
+  if(name==='night'){ball([2,5.6,-20],.7,'#f4f1d0',{glow:1});for(let i=0;i<60;i++)ball([-9+rnd(i)*18,2+rnd(i+60)*10,-28],.04,'#ffffff',{glow:1})}
+  else for(let i=0;i<4;i++){const x=((i*5+t*.25)%20)-10;[[0,0,1],[.9,-.1,.7],[-.9,-.15,.65]].forEach(([a,c,r])=>at(BALL,x+a,5.4+(i%2)+c,-22,r,r*.6,r*.5,'#ffffff',0,{glow:.15}))}
+  if(name==='snow')for(let i=0;i<90;i++)ball([-4+rnd(i)*8,5-((t*(.6+rnd(i+1))+rnd(i+2)*6)%5),-1-rnd(i+3)*6],.025,'#ffffff',{glow:.6});
+}
+
+/* ===== character (side view, jointed) ===== */
+// a limb that is thick at one end and thinner at the other
+function limb(a,b,r,c){const d=sub(b,a),l=Math.hypot(...d);if(l<1e-4)return;const u=mul(d,1/l);
+  const x=norm(cross(u,Math.abs(u[2])<.9?[0,0,1]:[1,0,0])),z=cross(x,u);
+  put(TAPER,[x[0]*r,x[1]*r,x[2]*r,0,...d,0,z[0]*r,z[1]*r,z[2]*r,0,...a,1],c);ball(a,r,c);ball(b,r*.74,c)}
+function man(x,y,z,pose,t,dir=1){
+  const lie=pose==='sleep',K=.99;
+  const P=(a,b,c=0)=>lie?[x+(b-1.05)*-.82,y+a*.82+.2,z+c*.82]:[x+a*dir*.88,y+b*K,z+c*.88];
+  const E=(a,b,c,sx,sy,sz,col,rz=0)=>at(BALL,...P(a,b,c),lie?sy:sx,lie?sx:sy,sz,col,lie?0:rz*dir);
+  const walk=pose==='walk'?Math.sin(t*7):0,climb=pose==='climb'?Math.sin(t*7):0,work=['dig','hammer','place','light','pour','plant'].includes(pose)?Math.sin(t*6):0;
+  const kneel=pose==='light'||pose==='plant',lean=pose==='dig'?.3+work*.07:kneel?.32:pose==='place'?.17+work*.05:pose==='pour'?.13:0,drop=kneel?.3:0;
+  const breathe=pose==='stand'||pose==='wave'?Math.sin(t*2.2)*.008:0;
+  const SKIN='#e8b48a',SKIN2='#c98f68',SHIRT='#e6d9bb',SHIRT2='#bfb091',OVER='#2f4a5c',OVER2='#213644',BOOT='#4a3020',HAIR='#4a2c18';
+  if(!lie)at(BALL,x,y+.02,z,.46,.025,.3,'#120d08',0,{alpha:.45});
+  const hip=[0,.9-drop],chest=[lean*.75,1.3-drop+breathe],neck=[lean,1.52-drop+breathe];
+  [-1,1].forEach(side=>{
+    const sw=pose==='walk'?walk*side*.34:pose==='dig'?side*.27:side*.06;
+    let knee=[sw*.6+.04+(pose==='dig'?.09:0),.49],foot=[sw*(pose==='dig'?1.2:1),.11+Math.max(0,walk*side)*.1];
+    if(kneel){knee=side>0?[.38,.46]:[-.02,.13];foot=side>0?[.36,.11]:[-.45,.11]}
+    if(pose==='climb'){const up=Math.max(0,climb*side)*.28;knee=[.2,.46+up];foot=[.08,.11+up]}
+    const c=side<0?OVER2:OVER,Z=side*.11;
+    limb(P(...hip,Z),P(...knee,Z),.115,c);limb(P(...knee,Z),P(...foot,Z),.092,c);
+    limb(P(foot[0],foot[1]+.07,Z),P(foot[0],foot[1]-.04,Z),.082,BOOT);
+    limb(P(foot[0],foot[1]-.045,Z),P(foot[0]+.17,foot[1]-.055,Z),.075,BOOT);
+    stick(P(foot[0]-.05,foot[1]-.105,Z),P(foot[0]+.19,foot[1]-.105,Z),.028,'#1c120a');
+  });
+  // body: hips, waist, chest and shoulders
+  E(0,.92-drop,0,.15,.13,.19,OVER);
+  limb(P(...chest),P(...hip),.185,SHIRT);
+  E(chest[0],chest[1]+.04,0,.17,.2,.25,SHIRT);
+  // overall bib, straps, buttons and belt
+  limb(P(lean*.55+.075,1.24-drop),P(.07,.98-drop),.125,OVER);
+  [-1,1].forEach(side=>{stick(P(lean*.55+.17,1.28-drop,side*.1),P(lean*.9+.1,1.47-drop,side*.13),.028,OVER);ball(P(lean*.55+.19,1.27-drop,side*.1),.027,'#e0b84a')});
+  E(.005,.99-drop,0,.185,.035,.2,'#3a2616');E(.19,.99-drop,0,.02,.035,.045,'#d9b04a');
+  limb(P(neck[0],neck[1]-.03),P(neck[0]+.015,neck[1]+.1),.072,SKIN);
+  [-1,1].forEach(side=>E(neck[0]+.07,neck[1]-.02,side*.075,.07,.025,.05,SHIRT2,-side*.5));
+  // head and face
+  const hx=neck[0]+.035,hy=neck[1]+.24;
+  E(hx,hy,0,.165,.19,.16,SKIN);E(hx+.045,hy-.085,0,.13,.11,.13,SKIN);
+  E(hx+.07,hy-.14,0,.115,.075,.135,HAIR);E(hx+.15,hy-.105,0,.04,.025,.085,HAIR);
+  E(hx+.17,hy-.005,0,.055,.042,.04,SKIN2,-.4);
+  E(hx+.16,hy-.075,.075,.02,.012,.03,'#8f3f35');
+  [-1,1].forEach(side=>{
+    E(hx+.13,hy+.04,side*.095,.038,.032,.038,'#f6f2ea');E(hx+.164,hy+.04,side*.103,.016,.02,.018,'#24150c');
+    E(hx+.14,hy+.092,side*.095,.05,.014,.045,HAIR,-.08);
+  });
+  E(hx-.015,hy-.01,.158,.045,.062,.025,SKIN2);E(hx-.008,hy-.01,.178,.022,.032,.012,'#a86d4c');
+  E(hx-.055,hy+.03,0,.15,.16,.168,HAIR);
+  if(!lie){E(hx-.015,hy+.155,0,.2,.085,.19,'#6a5844');E(hx+.17,hy+.125,0,.1,.022,.12,'#55452f',-.12);E(hx-.01,hy+.12,0,.19,.028,.182,'#3d3122')}
+  // arms and hands
+  const sh=[lean*.85,1.4-drop+breathe];
+  let hand;
+  if(pose==='dig')hand=[lean+.45,1.0+work*.2];else if(pose==='hammer')hand=[.5+work*.1,1.3+work*.25];else if(pose==='place')hand=[.58,1.0+work*.1];else if(pose==='light')hand=[.72+work*.05,.45];else if(pose==='plant')hand=[.7,.25+work*.1];else if(pose==='pour')hand=[.55,1.15];else if(pose==='walk')hand=[-walk*.3,.92];else if(pose==='wave')hand=[.35+Math.sin(t*9)*.12,1.85];else if(lie)hand=[.25,1.05];else hand=[.07,.84];
+  [-1,1].forEach(side=>{
+    const hd=side<0&&pose==='wave'?[0,.84]:pose==='climb'?[.32,1.55+climb*side*.25]:hand;
+    const el=[(sh[0]+hd[0])/2-.09,(sh[1]+hd[1])/2-.04],c=side<0?SHIRT2:SHIRT;
+    const A=P(...sh,side*.25),B=P(...el,side*.3),C=P(...hd,side*.22),M=add(B,mul(sub(C,B),.35));
+    ball(A,.095,c);limb(A,B,.09,c);limb(B,M,.07,c);limb(M,C,.056,side<0?SKIN2:SKIN);ball(M,.062,SHIRT2);
+    ball(C,.066,side<0?SKIN2:SKIN);ball(add(C,[dir*.045,.035,side*.02]),.028,SKIN);
+  });
+  const H=(a,b)=>P(hand[0]+a,hand[1]+b,.25);
+  if(pose==='hammer'){stick(H(-.05,-.05),H(.18,.2),.035,'#a4662a');at(BOX,...H(.2,.23),.24,.13,.13,'#79838c',-dir*.8)}
+  if(pose==='place')at(BOX,...H(.12,0),.42,.2,.28,'#b57a36');
+  if(pose==='light'){stick(H(-.05,0),H(.2,-.1),.025,'#6b4318');ball(H(.22,-.11),.06+work*.02,'#ffb020',{glow:1})}
+  if(pose==='plant'){stick(H(0,0),H(.03,.25),.02,'#3f8f2a');ball(H(.03,.29),.08,'#ff5a6e')}
+  if(pose==='pour'){stick(H(.05,-.15),H(.18,.12),.14,'#8f9aa2',false);for(let i=0;i<8;i++){const k=(t*1.8+i/8)%1;ball(H(.22+k*.4,.05-k*k*(y<-3?.35:1.1)),.05,'#59c4f2',{glow:.4})}}
+  if(pose==='dig'){const a=P(hand[0]-.35,hand[1]+.22,.25),b=P(hand[0]+.45,hand[1]-.45-work*.12,.25);stick(a,b,.035,'#a4662a');at(BOX,...b,.26,.34,.08,'#aab2b8',dir*.7);
+    for(let i=0;i<6;i++){const k=(t*1.6+i/6)%1;ball(add(b,[dir*(rnd(i)*.5-.1)*k,k*(1-k)*2*rnd(i+3),rnd(i+7)*.3]),.045*(1-k),'#7a4a1e')}}
+}
+
+/* ===== scene ===== */
+const ACTIONS=['intro','walk','dig','room','support','shaft','fire','bed','store','water','pool','tiles','build','roof','garden','floor2','lamp','kitchen','bath','sofa','tv','done'];
+const ease=x=>x<0?0:x>1?1:x*x*(3-2*x),mix=(a,b,k)=>a+(b-a)*k;
+const FL=-4.7,FL2=-7.5,CEIL=-2.2,TRAVEL=.28;
+const LOW=(x,pose,dir=1)=>({x,y:FL2,pose,dir});
+// where the worker stands for each job: x, level (u = underground), pose, facing
+function spot(d,i){
+  const a=d.steps[i].do,before=d.steps.slice(0,i+1).map(s=>s.do),inPool=before.includes('pool'),deep=before.includes('room'),dug=before.includes('dig');
+  const T=(x,pose,dir=1)=>({x,y:.07,pose,dir}),U=(x,pose,dir=1)=>({x,y:FL,pose,dir}),P=(x,pose,dir=1)=>({x,y:-2.33,pose,dir});
+  switch(a){
+    case'floor2':return LOW(1.4,'dig');
+    case'lamp':return LOW(.1,'hammer');
+    case'kitchen':return LOW(-.55,'place',-1);
+    case'bath':return LOW(.65,'place',-1);
+    case'sofa':return LOW(.05,'place');
+    case'tv':return LOW(1.25,'place');
+    case'intro':case'walk':return T(.2,'stand');
+    case'dig':return U(-2.5,'dig');
+    case'room':return U(1.5,'dig');
+    case'support':return U(1.55,'hammer');
+    case'shaft':return U(1.35,'hammer');
+    case'fire':return U(1.05,'light');
+    case'bed':return U(.45,'place',-1);
+    case'store':return U(-.35,'place');
+    case'water':return inPool?T(-2.65,'pour'):deep?U(.35,'pour'):T(-1,'pour');
+    case'pool':return P(-.4,'dig');
+    case'tiles':return P(1.4,'hammer');
+    case'build':return T(-.85,'hammer');
+    case'roof':return T(-.95,'hammer');
+    case'garden':return inPool?T(-2.65,'plant'):dug?T(.2,'plant'):T(-1.6,'plant');
+    default: if(inPool)return T(-2.6,'wave');if(before.includes('floor2')&&!before.includes('bed'))return LOW(.2,'wave');if(deep)return before.includes('bed')?{...U(-.95,'sleep'),y:FL+.56}:U(.4,'wave');return T(-1.4,'wave');
+  }
+}
+function worker(d,n,p,t){
+  const to=spot(d,n),from=n?spot(d,n-1):{x:-2.8,y:.07};
+  const k=Math.min(1,p/TRAVEL),a=d.steps[n].do;
+  const fy=from.pose==='sleep'?FL:from.y;
+  if(a==='dig'&&k<1)return man(mix(from.x,-2.35,k),.07,-.7,'walk',t,1);
+  if(a==='dig')return man(-2.5,-4.7*ease((p-TRAVEL)/.62),-.7,p<.92?'dig':'stand',t,1);
+  if(a==='pool'&&k>=1)return man(to.x,-2.4*ease((p-TRAVEL)/.62),-.7,p<.92?'dig':'stand',t,1);
+  if(a==='floor2'){
+    if(k<1){if(from.y<-3)return man(mix(from.x,-2.35,k),FL,-.4,'walk',t,-2.35<from.x?-1:1);return man(-2.35,mix(from.y,FL,k),-.9,'climb',t,1)}
+    const q=ease((p-TRAVEL)/.62);
+    if(q<.5)return man(-2.45,mix(FL,FL2,q*2),-.4,'dig',t,1);
+    return man(Math.max(-2.45,mix(-1.9,2.4,q*2-1)-1),FL2,-.4,p<.92?'dig':'stand',t,1)}
+  if(a==='room'){const edge=mix(-1.9,2.4,ease((p-TRAVEL)/.62));
+    if(k<1)return man(-2.35,FL,-.4,'walk',t,1);
+    return man(Math.max(-2.45,edge-1),FL,-.4,p<.92?'dig':'stand',t,1)}
+  if(k>=1){const finished=p>.93&&!['wave','sleep','stand'].includes(to.pose);return man(to.x,to.y,to.pose==='sleep'?-1.1:to.y<-3?-.4:-.65,finished?'stand':to.pose,t,to.dir)}
+  // travelling: walk, and use the ladder when the level changes
+  const ty=to.pose==='sleep'?FL:to.y;
+  if(Math.abs(ty-fy)<.3)return man(mix(from.x,to.x,k),ty,ty<-3?-.4:-.7,Math.abs(to.x-from.x)<.05?'stand':'walk',t,to.x<from.x?-1:1);
+  const L=ty<-3||fy<-3?-2.35:-1.9;
+  if(k<.33)return man(mix(from.x,L,k*3),fy,fy<-3?-.4:-.7,'walk',t,L<from.x?-1:1);
+  if(k<.67)return man(L,mix(fy,ty,(k-.33)*3),-.9,'climb',t,1);
+  return man(mix(L,to.x,(k-.67)*3),ty,ty<-3?-.4:-.7,'walk',t,to.x<L?-1:1);
+}
+// wrong order gives a wrong picture, so refuse it
+function checkOrder(d){
+  const seen=[];const need=(i,a,b)=>{if(!seen.includes(b))throw new Error('Step '+(i+1)+': "'+a+'" se pehle "'+b+'" zaroori hai.')};
+  d.steps.forEach((s,i)=>{const a=s.do;
+    if(a==='room')need(i,a,'dig');
+    if(['support','shaft','fire','bed','store'].includes(a))need(i,a,'room');
+    if(a==='floor2')need(i,a,'room');if(['lamp','kitchen','bath','sofa','tv'].includes(a))need(i,a,'floor2');
+    if(a==='tiles')need(i,a,'pool');if(a==='roof')need(i,a,'build');
+    if(a==='water'&&!seen.includes('pool'))need(i,a,'room');
+    if(a==='dig'&&seen.includes('pool')||a==='pool'&&seen.includes('dig'))throw new Error('Pool aur underground dig ek video mein nahi ho sakte.');
+    seen.push(a)});
+}
+function camera(px,py,dist){const f=1/Math.tan(18*Math.PI/180),a=720/1280,n=1,F=80,A=(F+n)/(n-F),B=2*F*n/(n-F);
+  // perspective * translate
+  gl.uniformMatrix4fv(U.P,false,[f/a,0,0,0,0,f,0,0,0,0,A,-1,-px*f/a,-py*f,-dist*A+B,dist])}
+function render(d,n,p,t){
+  const name=BG[d.background]?d.background:'forest',b=BG[name],cur=d.steps[n].do;
+  const first={};d.steps.forEach((s,i)=>{if(!(s.do in first))first[s.do]=i});
+  const has=k=>k in first&&n>=first[k],prog=k=>!has(k)?0:n>first[k]?1:ease((p-TRAVEL)/.62);
+  const pool=prog('pool'),dig=has('room')?1:prog('dig'),room=prog('room'),shaft=prog('shaft');
+  const holes=[];
+  if(dig>0)holes.push([-2.75,-1.9,-4.7*dig,0]);
+  if(room>0)holes.push([-2.75,mix(-1.9,2.4,room),-4.7,CEIL]);
+  const f2=prog('floor2');
+  if(f2>0){const a=Math.min(1,f2*2),c=Math.max(0,f2*2-1);holes.push([-2.75,-1.9,mix(-4.7,-5.2,a),-4.7]);holes.push([-2.75,-1.9,mix(-5.2,FL2,a),-5.2]);if(c>0)holes.push([-1.9,mix(-1.9,2.4,c),FL2,-5.2])}
+  if(shaft>0)holes.push([1.55,2.05,Math.min(-.001,-2.5*shaft),0]);
+  const hasUnder=holes.length>0;
+  if(pool>0&&!hasUnder)holes.push([-2.3,2.3,-2.4*pool,0]);
+
+  gl.viewport(0,0,720,1280);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST);gl.enable(gl.BLEND);gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+  gl.uniform3fv(U.sun,norm([.5,.75,.6]));gl.uniform3fv(U.fog,hex(b.fog));
+  const fire=prog('fire');gl.uniform1f(U.fireOn,fire*(.85+Math.sin(t*13)*.15));
+  // camera: close on surface actions, wider underground
+  const deep=hasUnder||pool>0;
+  const view=!deep?[0,.5,14]:cur==='intro'||cur==='walk'?[0,0,15]:[0,-1.1,16.2-.7*ease(p)];
+  const level=i=>i>=0&&spot(d,i).y<-6?1:0,low=mix(level(n-1),level(n),ease(p/TRAVEL));
+  camera(view[0]+Math.sin(t*.4)*.08,view[1]-2.7*low,view[2]);
+  scenery(b,name,t);
+
+  // soil blocks around the holes
+  const xs=[-6,6,...holes.flatMap(h=>[h[0],h[1]])].sort((a,c)=>a-c),ys=[-11,-1.6,-5.4,0,...holes.flatMap(h=>[h[2],h[3]])].sort((a,c)=>a-c);
+  for(let i=0;i<xs.length-1;i++)for(let j=0;j<ys.length-1;j++){
+    const x0=xs[i],x1=xs[i+1],y0=ys[j],y1=ys[j+1],cx=(x0+x1)/2,cy=(y0+y1)/2;
+    if(x1-x0<.001||y1-y0<.001||holes.some(h=>cx>h[0]&&cx<h[1]&&cy>h[2]&&cy<h[3]))continue;
+    box(x0,x1,y0,y1,-1.5,0,b.soil[cy>-1.6?0:cy>-5.4?1:2],{soil:1});
+    if(y1===0)box(x0,x1,0,.07,-1.5,.02,b.ground);
+  }
+  holes.forEach(h=>box(h[0],h[1],h[2],Math.min(h[3],-.001),-1.62,-1.5,b.soil[2],{soil:1}));
+  for(let i=0;i<(f2>0?0:28);i++){const x=-3.2+rnd(i+400)*6.4,y=-5.4-rnd(i+500)*2;at(ROCK,x,y,.02,.06+rnd(i)*.15,.05+rnd(i+2)*.1,.06,'#6d625a',i)}
+
+  const floor=-4.7;
+  if(has('room')){[-2.6,-2.1].forEach(x=>stick([x,floor,-1.3],[x,.35,-1.3],.045,'#a4662a'));for(let y=floor+.3;y<.2;y+=.36)stick([-2.6,y,-1.3],[-2.1,y,-1.3],.035,'#8a5420')}
+  const sup=prog('support');
+  if(sup>0){[-1.9,2.3].forEach(x=>box(x-.09,x+.09,floor,floor+2.4*sup,-1.45,-1.25,'#9a6328'));box(-1.99,mix(-1.99,2.4,sup),-2.35,-2.2,-1.45,-.8,'#b57a36')}
+  if(shaft>.9)for(let i=0;i<4;i++){const y=-2.4+((t*.9+i*.6)%2.4);at(CONE,1.8,y,-.3,.13,.28,.13,'#d4f0ff',0,{glow:.4,alpha:.85})}
+  const bed=prog('bed');
+  if(bed>0){const y=floor+.42;[-1.72,-.18].forEach(x=>box(x-.07,x+.07,floor,y,-1.0,-.82,'#6b4318'));if(bed>.3)box(-1.8,-.1,y-.1,y,-1.45,-.78,'#9a6a34');if(bed>.55)box(-1.8,-.1,y,y+.14,-1.42,-.8,'#8f3a34');if(bed>.8)box(-1.75,-1.35,y+.14,y+.26,-1.38,-.85,'#efe6d2')}
+  const store=prog('store');
+  if(store>0){box(.1,1.2,floor+1.3,floor+1.4,-1.5,-1.15,'#8a5a2a');for(let i=0;i<Math.ceil(store*5);i++){const x=.22+i*.215;stick([x,floor+1.4,-1.32],[x,floor+1.68,-1.32],.08,['#c9482f','#d9a52a','#4f8f3a'][i%3],false)}box(.1,.52,floor,floor+.45,-1.45,-1,'#a87438')}
+  const water=prog('water');
+  if(water>0&&hasUnder){stick([.9,floor,-1.15],[.9,floor+.8,-1.15],.27,'#7a4a20',false);stick([.9,floor+.8,-1.15],[.9,floor+.84,-1.15],.23*water,'#3ea6e0',false,{glow:.3})}
+  if(fire>0){stick([1.45,floor+.08,-1.1],[1.9,floor+.08,-.9],.08,'#5a3010');stick([1.9,floor+.1,-1.15],[1.45,floor+.1,-.85],.08,'#4a280c');
+    [['#ff6a10',.22,.7],['#ffb020',.15,.52],['#fff0a0',.08,.32]].forEach(([c,r,h],i)=>at(CONE,1.67+i*.03,floor+.1,-1.05+i*.1,r*fire,h*fire*(1+Math.sin(t*12+i*2)*.2),r*fire,c,Math.sin(t*9+i)*.12,{glow:1}))}
+  if(has('floor2')){
+    if(f2>.5)[-2.6,-2.1].forEach(x=>stick([x,FL2,-1.3],[x,FL,-1.3],.045,'#a4662a'));
+    if(f2>.5)for(let y=FL2+.3;y<FL;y+=.36)stick([-2.6,y,-1.3],[-2.1,y,-1.3],.035,'#8a5420');
+    const F=FL2,B=(x0,x1,y0,y1,c,o)=>box(x0,x1,F+y0,F+y1,-1.45,-.85,c,o);
+    const lamp=prog('lamp');
+    if(lamp>0){stick([.7,-5.2,-1],[.7,-5.55,-1],.025,'#333333');at(CONE,.7,-5.8,-1,.3,.3,.3,'#c9482f');if(lamp>.7){ball([.7,-5.82,-1],.13,'#fff2a8',{glow:1});ball([.7,-5.82,-1],.55,'#ffd860',{glow:1,alpha:.18})}}
+    const kit=prog('kitchen');
+    if(kit>0){B(-1.85,-1.05,0,.75,'#d9d2c4');if(kit>.3)B(-1.9,-1,.75,.86,'#5a4a3c');if(kit>.55){stick([F*0-1.45,F+.86,-1.15],[-1.45,F+1.12,-1.15],.2,'#8f9aa2',false);ball([-1.45,F+1.15,-1.15],.06,'#333333')}
+      if(kit>.8){B(-1.85,-1.05,1.55,1.65,'#8a5a2a');[-1.7,-1.45,-1.2].forEach((x,i)=>stick([x,F+1.65,-1.2],[x,F+1.85,-1.2],.08,['#c9482f','#ffffff','#4f8f3a'][i],false))}}
+    const bath=prog('bath');
+    if(bath>0){B(-.95,.25,.12,.28,'#f4f6f8');[-.85,.15].forEach(x=>B(x-.06,x+.06,0,.12,'#b9a04a'));if(bath>.35){B(-.95,-.83,.28,.72,'#f4f6f8');B(.13,.25,.28,.72,'#f4f6f8');box(-.95,.25,F+.28,F+.68,-.9,-.84,'#f4f6f8')}
+      if(bath>.6){B(-.83,.13,.28,.74,'#59c4f2',{glow:.25});for(let i=0;i<7;i++)ball([-.75+i*.13,F+.77+Math.sin(t*3+i)*.025,-1],.075,'#ffffff',{glow:.4})}}
+    const sofa=prog('sofa');
+    if(sofa>0){B(.45,1.45,.12,.4,'#7a3f8f');if(sofa>.35)box(.45,1.45,F+.4,F+.95,-1.45,-1.25,'#6a357d');if(sofa>.65){B(.38,.55,.4,.62,'#8c4aa3');B(1.35,1.52,.4,.62,'#8c4aa3')}}
+    const tv=prog('tv');
+    if(tv>0){B(1.65,2.2,0,.5,'#6b4318');if(tv>.4){box(1.6,2.28,F+.58,F+1.1,-1.3,-1.18,'#15171c');box(1.88,2,F+.5,F+.58,-1.3,-1.2,'#15171c')}
+      if(tv>.75)box(1.65,2.23,F+.63,F+1.05,-1.17,-1.16,['#4fa8ff','#6fd08c','#ffb14f'][Math.floor(t*1.5)%3],{glow:.8})}
+  }
+  // pool (open at the surface)
+  const tiles=prog('tiles');
+  if(pool>0&&!hasUnder){const y=-2.4*pool;
+    if(tiles>0){const rows=Math.ceil(tiles*8);for(let i=0;i<15;i++)for(let j=0;j<Math.min(rows,Math.round(8*pool));j++)box(-2.28+i*.305,-2.0+i*.305,y+.02+j*.3,y+.29+j*.3,-1.5,-1.46,(i+j)%2?'#5cc4dc':'#8ad9e8');
+      box(-2.3,2.3,y,y+.07,-1.5,0,'#58b8d0');[-2.38,2.38].forEach(x=>box(x-.18,x+.18,0,.16,-1.5,.05,'#e6e0d4'))}}
+  // cabin on the surface
+  const build=prog('build'),roof=prog('roof');
+  if(build>0){const rows=Math.ceil(build*7);for(let j=0;j<rows;j++){const y=.14+j*.27;stick([-.3,y,-2],[2.5,y,-2],.14,j%2?'#9a6128':'#ac7032')}
+    if(rows>5){box(.3,.9,0,1.2,-1.9,-1.82,'#4a2a10');box(1.45,2.1,.7,1.3,-1.9,-1.82,'#ffe08a',{glow:.5})}}
+  if(roof>0){const y=mix(5,1.98,roof);at(BOX,.35,y+.45,-2,1.9,.17,1.1,'#8c3426',.55);at(BOX,1.85,y+.45,-2,1.9,.17,1.1,'#a64030',-.55)}
+  const garden=prog('garden');
+  if(garden>0)for(let i=0;i<Math.ceil(garden*10);i++){const x=-2.8+i*.62,z=-1-(i%2)*.3,h=.42*garden;
+    if(hasUnder&&x>-2.85&&x<-1.8)continue;const z2=pool>0?-1.8:z;stick([x,0,z2],[x,h,z2],.025,'#3f8f2a');ball([x,h+.06,z2],.1,['#ff5a6e','#ffd21f','#ffffff','#c46bff'][i%4])}
+  worker(d,n,p,t);
+  // glass-like water drawn last so things behind it stay visible
+  if(pool>0&&!hasUnder&&water>0)box(-2.3,2.3,-2.33,-2.33+2.1*water,-1.4,-.02,'#2fb4e8',{alpha:.5,glow:.25});
+
+  const grd=g.createLinearGradient(0,0,0,640);grd.addColorStop(0,b.sky[0]);grd.addColorStop(1,b.sky[1]);g.fillStyle=grd;g.fillRect(0,0,720,1280);
+  g.drawImage(glc,0,0);
+}
+
+/* ===== captions and timing ===== */
+function text(s,y,size,fill){g.font=`900 ${size}px system-ui`;while(g.measureText(s).width>660&&size>24){size-=3;g.font=`900 ${size}px system-ui`}
+  g.textAlign='center';g.textBaseline='middle';g.lineJoin='round';g.lineWidth=size/5;g.strokeStyle='#000';g.strokeText(s,360,y);g.fillStyle=fill;g.fillText(s,360,y)}
+const MIN=3.8,TARGET=71;let voice=[],lang='en-US',busy=false;
+function timeline(d){
+  const v=voice.length===d.steps.length;
+  let len=d.steps.map((s,i)=>v?Math.max(MIN,voice[i].duration+.35):Math.max(MIN,s.say.split(/\s+/).length/2.3+.7));
+  let total=len.reduce((a,c)=>a+c,0);
+  if(total<TARGET){len=len.map(l=>l*TARGET/total);total=TARGET}
+  let acc=0;return{total,steps:len.map(l=>({len:l,at:(acc+=l)-l}))}
+}
+function draw(d,time,tl=timeline(d)){
+  let n=tl.steps.findIndex(s=>time<s.at+s.len);if(n<0)n=d.steps.length-1;
+  const s=tl.steps[n],p=Math.max(0,Math.min(1,(time-s.at)/s.len));
+  render(d,n,p,time);
+  const w=d.steps[n].say.trim().split(/\s+/),i=Math.min(w.length-1,Math.floor(p*w.length)),k=Math.floor(i/3)*3;
+  const deep=d.steps.slice(0,n+1).some(x=>x.do==='dig')&&spot(d,n).y<-3;
+  text(w.slice(k,k+3).join(' '),spot(d,n).y<-6?360:deep?650:860,64,'#fff');
+  if(d.steps[n].label&&p>.25)text(String(d.steps[n].label).slice(0,24),1170,38,'#ffd21f');
+  if(time<3&&d.title)text(String(d.title).slice(0,40),100,52,'#fff');
+}
+
+/* ===== scripts ===== */
+const mk=(title,background,rows)=>({title,background,steps:rows.map(([a,say,label])=>({do:a,say,label}))});
+const PRESETS={
+ "Desert shelter":mk("Cool home under the desert","desert",[["walk", "The desert sun is far too hot for him."], ["dig", "First, he digs a deep way down.", "Entrance"], ["room", "Then he carves out a hidden room.", "Room"], ["support", "Strong beams hold up the ceiling.", "Beams"], ["shaft", "An air shaft brings in fresh air.", "Air shaft"], ["water", "He fills a barrel with clean water.", "Water"], ["store", "Shelves keep his food safe and dry.", "Food"], ["bed", "Next, he builds a comfortable bed.", "Bed"], ["done", "Would you hide from the heat here?"]]),
+ "Snow bunker":mk("Warm bunker under the snow","snow",[["walk", "A freezing storm is on the way."], ["dig", "First, he digs a deep way down.", "Entrance"], ["room", "Then he carves out a hidden room.", "Room"], ["support", "Strong beams hold up the ceiling.", "Beams"], ["shaft", "An air shaft brings in fresh air.", "Air shaft"], ["fire", "A small fire keeps the place warm.", "Fire"], ["store", "Shelves keep his food safe and dry.", "Food"], ["bed", "Next, he builds a comfortable bed.", "Bed"], ["done", "Could you survive the winter here?"]]),
+ "Jungle hideout":mk("Hidden jungle hideout","jungle",[["walk", "He needs a safe place deep in the jungle."], ["dig", "First, he digs a deep way down.", "Entrance"], ["room", "Then he carves out a hidden room.", "Room"], ["support", "Strong beams hold up the ceiling.", "Beams"], ["store", "Shelves keep his food safe and dry.", "Food"], ["bed", "Next, he builds a comfortable bed.", "Bed"], ["garden", "Flowers on top help hide the secret.", "Garden"], ["done", "Would you stay in this jungle?"]]),
+ "Mountain home":mk("Secret home in the mountains","mountain",[["walk", "He wants a quiet life in the mountains."], ["dig", "First, he digs a deep way down.", "Entrance"], ["room", "Then he carves out a hidden room.", "Room"], ["support", "Strong beams hold up the ceiling.", "Beams"], ["floor2", "Now he digs a second floor below.", "Floor 2"], ["lamp", "A hanging lamp lights up the dark.", "Light"], ["kitchen", "He sets up a small kitchen.", "Kitchen"], ["sofa", "A soft sofa is perfect for resting.", "Sofa"], ["done", "Would you live this quietly?"]]),
+ "Beach hideaway":mk("Secret room by the beach","beach",[["walk", "He found a lonely beach for his secret."], ["dig", "First, he digs a deep way down.", "Entrance"], ["room", "Then he carves out a hidden room.", "Room"], ["support", "Strong beams hold up the ceiling.", "Beams"], ["floor2", "Now he digs a second floor below.", "Floor 2"], ["lamp", "A hanging lamp lights up the dark.", "Light"], ["bath", "A bathtub lets him wash and relax.", "Bath"], ["sofa", "A soft sofa is perfect for resting.", "Sofa"], ["done", "Would you spend summer here?"]]),
+ "Night shelter":mk("Shelter before dark","night",[["walk", "Night has fallen and he needs shelter."], ["dig", "First, he digs a deep way down.", "Entrance"], ["room", "Then he carves out a hidden room.", "Room"], ["support", "Strong beams hold up the ceiling.", "Beams"], ["shaft", "An air shaft brings in fresh air.", "Air shaft"], ["fire", "A small fire keeps the place warm.", "Fire"], ["bed", "Next, he builds a comfortable bed.", "Bed"], ["done", "Could you sleep here tonight?"]]),
+ "City secret room":mk("Secret room in the city","city",[["walk", "Nobody knows what he is building here."], ["dig", "First, he digs a deep way down.", "Entrance"], ["room", "Then he carves out a hidden room.", "Room"], ["support", "Strong beams hold up the ceiling.", "Beams"], ["floor2", "Now he digs a second floor below.", "Floor 2"], ["lamp", "A hanging lamp lights up the dark.", "Light"], ["sofa", "A soft sofa is perfect for resting.", "Sofa"], ["tv", "Finally, he adds a television.", "TV"], ["done", "Would you tell anyone about it?"]]),
+ "Gaming den":mk("Underground TV den","forest",[["walk", "He dreams of a private place to relax."], ["dig", "First, he digs a deep way down.", "Entrance"], ["room", "Then he carves out a hidden room.", "Room"], ["support", "Strong beams hold up the ceiling.", "Beams"], ["floor2", "Now he digs a second floor below.", "Floor 2"], ["lamp", "A hanging lamp lights up the dark.", "Light"], ["sofa", "A soft sofa is perfect for resting.", "Sofa"], ["tv", "Finally, he adds a television.", "TV"], ["done", "Would you relax down here?"]]),
+ "Cabin with bunker":mk("Cabin with a secret below","mountain",[["walk", "This looks like it will be a simple cabin."], ["build", "He stacks heavy logs to make walls.", "Walls"], ["roof", "A strong roof keeps the weather out.", "Roof"], ["dig", "First, he digs a deep way down.", "Entrance"], ["room", "Then he carves out a hidden room.", "Room"], ["support", "Strong beams hold up the ceiling.", "Beams"], ["bed", "Next, he builds a comfortable bed.", "Bed"], ["store", "Shelves keep his food safe and dry.", "Food"], ["done", "Did you expect that secret?"]]),
+ "Desert pool":mk("Pool in the desert","desert",[["walk", "He wants to swim in the middle of the desert."], ["pool", "First, he digs a wide, deep pool.", "Digging"], ["tiles", "He covers the walls with blue tiles.", "Tiles"], ["water", "He fills a barrel with clean water.", "Water"], ["garden", "Flowers on top help hide the secret.", "Garden"], ["done", "Would you jump in?"]]),
+ "Beach pool":mk("Hidden pool by the beach","beach",[["walk", "He wants his own pool near the sea."], ["pool", "First, he digs a wide, deep pool.", "Digging"], ["tiles", "He covers the walls with blue tiles.", "Tiles"], ["water", "He fills a barrel with clean water.", "Water"], ["garden", "Flowers on top help hide the secret.", "Garden"], ["done", "Pool or sea, which one is yours?"]]),
+ 'Underground house':mk('Underground dream house','forest',[['walk','He wants a whole house under the ground.'],['dig','First, he digs down.','Entrance'],['room','He carves the first room.','Bedroom'],['support','Beams make it strong.','Beams'],['bed','Then he builds a cozy bed.','Bed'],['floor2','Next, he digs a second floor.','Floor 2'],['lamp','A lamp lights up the dark.','Light'],['kitchen','Here comes a small kitchen.','Kitchen'],['bath','Then a warm bathtub.','Bath'],['sofa','A soft sofa for resting.','Sofa'],['tv','And finally, a television.','TV'],['done','Would you live down here?']]),
+ 'Forest bunker':mk('Secret forest bunker','forest',[['walk','This man wants a secret home that nobody can find.'],['dig','First, he digs a deep entrance.','Entrance'],['room','Then he carves out a room underground.','Room'],['support','Strong wooden beams hold up the ceiling.','Beams'],['shaft','A second hole brings in fresh air.','Air shaft'],['fire','A small fire keeps him warm.','Fire'],['store','Shelves keep his food safe and dry.','Food'],['bed','Finally, he builds a raised bed.','Bed'],['done','Would you sleep down here?']]),
+ 'Secret pool':mk('Secret swimming pool','jungle',[['walk','He found the perfect spot for a hidden pool.'],['pool','First, he digs a wide, deep hole.','Digging'],['tiles','He covers the walls with blue tiles.','Tiles'],['water','Then he fills it with fresh water.','Water'],['garden','Flowers around the edge hide the pool.','Garden'],['done','Would you swim here?']]),
+ 'Snow cabin':mk('Cabin in the snow','snow',[['walk','A storm is coming and he has no shelter.'],['build','He stacks heavy logs to make walls.','Walls'],['roof','A steep roof lets the snow slide off.','Roof'],['dig','Under the cabin, he digs down.','Entrance'],['room','There he makes a warm hidden room.','Room'],['fire','A fire keeps the cold away.','Fire'],['done','Could you survive the winter here?']])
+};
+const PROBLEM={dig:'But there is no safe place up here.',room:'But a narrow hole is no home.',support:'But the heavy roof could fall down.',
+ shaft:'But the air down here gets stale.',fire:'But the nights are cold and damp.',bed:'But the bare floor is hard and cold.',store:'But food on the ground soon spoils.',
+ water:'But thirst can come at any time.',floor2:'But one room is far too small.',lamp:'But it is pitch dark down there.',kitchen:'But he cannot live on cold food.',
+ bath:'But all that digging made him filthy.',sofa:'But after work he needs to rest.',tv:'But the evenings feel very quiet.',garden:'But fresh digging is easy to spot.',
+ build:'But the wind blows right through him.',roof:'But open walls cannot stop the rain.',pool:'But the days here are very hot.',tiles:'But bare dirt walls would turn to mud.'};
+const DETAIL={walk:'He has only simple tools, a lot of patience, and one secret plan.',dig:'Shovel after shovel, the hole slowly gets deeper and deeper.',
+ room:'He clears the loose soil and makes the floor flat.',support:'Each post must stand straight to carry the weight above.',shaft:'Warm stale air rises, and fresh air can take its place.',
+ fire:'He keeps it small and close to the way out for smoke.',bed:'Legs first, then boards, a thick mattress, and a soft pillow.',store:'Now everything he needs is close and easy to reach.',
+ water:'He pours slowly, so not a single drop goes to waste.',floor2:'It takes a long time, but the extra space is worth it.',lamp:'Suddenly the whole room feels warm and friendly.',
+ kitchen:'A pot, a shelf and a few jars are enough for a start.',bath:'He adds bubbles, because a hard worker has earned them.',sofa:'It is the most comfortable corner in the whole house.',
+ tv:'Now he has something to watch after a long day.',garden:'From above, nobody would guess what is hiding here.',build:'Log after log, the walls grow higher and stronger.',
+ roof:'He fits it tightly, so no water can drip inside.',pool:'Shovel after shovel, the hole slowly gets wider and deeper.',tiles:'One by one, the tiles turn the pit into a real pool.',
+ done:'From an empty spot to a finished secret, one step at a time. Tell me in the comments.'};
+for(const k in PRESETS){const st=PRESETS[k].steps,count=()=>st.reduce((n,s)=>n+s.say.split(' ').length,0);
+  st.forEach(s=>{if(PROBLEM[s.do])s.say=PROBLEM[s.do]+' '+s.say});
+  // add detail sentences only until the story is long enough
+  for(const s of [...st].reverse())if(DETAIL[s.do]&&count()<165)s.say+=' '+DETAIL[s.do]}
+for(const k in PRESETS)$('preset').add(new Option(k,k));
+$('preset').value='Underground house';
+function load(){$('script').value=JSON.stringify(PRESETS[$('preset').value],null,1);changed()}
+function parse(){
+  const t=$('script').value;let d;
+  try{d=JSON.parse(t.slice(t.indexOf('{'),t.lastIndexOf('}')+1))}catch(e){throw new Error('Script JSON sahi nahi hai.')}
+  if(!d||!Array.isArray(d.steps)||!d.steps.length||d.steps.length>18)throw new Error('1 se 18 steps hone chahiye.');
+  d.steps.forEach((s,i)=>{if(!s||typeof s.say!=='string'||!s.say.trim())throw new Error('Step '+(i+1)+' mein "say" nahi hai.');if(!ACTIONS.includes(s.do))throw new Error('Step '+(i+1)+': "'+s.do+'" action maujood nahi.')});
+  checkOrder(d);return d;
+}
+function changed(){voice=[];$('save').disabled=true;$('listen').innerHTML='';$('out').innerHTML='';try{const d=parse(),tl=timeline(d);draw(d,tl.steps[Math.min(1,d.steps.length-1)].at+1.5,tl)}catch(e){status(e.message)}}
+$('preset').onchange=load;$('script').onchange=changed;
+$('guide').onclick=async()=>{const q=`Write a script for a vertical 3D cutaway Short (70 to 80 seconds when spoken, 190 to 220 words, 12 to 16 steps, each step 14 to 18 words: first the problem with But, then the fix with So). Reply with JSON only:
+{"title":"...","background":"forest","steps":[{"say":"one short sentence","do":"walk","label":"1-2 words"}]}
+background: ${Object.keys(BG).join(', ')}
+do: ${ACTIONS.join(', ')}
+Rules: use only these actions, and each sentence must describe exactly the action in its "do". start with intro or walk, end with done. dig comes before room; room before support, shaft, fire, bed, store, floor2. floor2 (a second room below) before lamp, kitchen, bath, sofa, tv. build before roof. pool before tiles and water, and never mix pool with dig.
+Language: ${{'en-US':'English','de-DE':'German','fr-FR':'French'}[lang]}
+Topic: ${$('topic').value||'[write topic]'}`;
+  try{await navigator.clipboard.writeText(q);status('Guide copy ho gaya. AI chat mein paste karein.')}catch(e){$('script').value=q;status('Box se copy karein.')}};
+$('paste').onclick=async()=>{try{$('script').value=await navigator.clipboard.readText();changed()}catch(e){$('script').value='';status('Box ko long-press karke Paste karein.')}};
+document.querySelectorAll('.lang').forEach(el=>el.onclick=()=>{document.querySelectorAll('.lang').forEach(x=>x.classList.remove('on'));el.classList.add('on');lang=el.dataset.l;voice=[];$('listen').innerHTML=''});
+
+/* ===== voice recording, one clip per sentence ===== */
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+function lock(v){busy=v;['gen','mine','make','preview'].forEach(i=>$(i).disabled=v)}
+// the Android app writes the phone voice to a file and sends it back here
+const waiting={};let ttsId=0;
+window.ttsDone=(id,data)=>{waiting[id]&&waiting[id](data);delete waiting[id]};
+function phoneVoice(text){return new Promise((res,rej)=>{const id=String(++ttsId);
+  const guard=setTimeout(()=>rej(new Error('Phone voice ne jawab nahi diya.')),30000);
+  waiting[id]=data=>{clearTimeout(guard);data?res(Uint8Array.from(atob(data),c=>c.charCodeAt(0)).buffer):rej(new Error('Is language ka voice data phone mein download karein (Settings > Text-to-speech).'))};
+  Android.tts(id,text,lang)})}
+// cut silence at both ends and make loud enough
+function clean(ac,buf){const a=buf.getChannelData(0);let peak=0;for(const v of a)peak=Math.max(peak,Math.abs(v));
+  if(peak<.015)throw new Error('Mic ne awaz nahi suni. Volume barhayein ya "Meri apni awaz" use karein.');
+  let s=0,e=a.length-1;while(Math.abs(a[s])<peak*.05)s++;while(Math.abs(a[e])<peak*.05)e--;
+  s=Math.max(0,s-2000);e=Math.min(a.length,e+4000);const o=ac.createBuffer(1,e-s,buf.sampleRate),d=o.getChannelData(0);for(let i=s;i<e;i++)d[i-s]=a[i]*Math.min(6,.9/peak);return o}
+function listenButton(){const b=document.createElement('button');b.textContent='▶ Awaz sunein';b.onclick=()=>{const c=new AudioContext();let when=0;voice.forEach(v=>{const s=c.createBufferSource();s.buffer=v;s.connect(c.destination);s.start(c.currentTime+when);when+=Math.max(MIN,v.duration+.35)})};$('listen').appendChild(b)}
+function voiceReady(d){listenButton();const total=timeline(d).total;status('Awaz tayyar: '+Math.round(total)+' sec.'+' Ab "Video banayein".')}
+async function generate(){
+  let d;try{d=parse()}catch(e){status(e.message);return false}
+  lock(true);voice=[];$('listen').innerHTML='';const ac=new AudioContext(),clips=[];let ok=false;
+  try{
+    for(let i=0;i<d.steps.length;i++){status('Voice ban rahi hai '+(i+1)+'/'+d.steps.length);
+      clips.push(clean(ac,await ac.decodeAudioData(await phoneVoice(d.steps[i].say))))}
+    voice=clips;voiceReady(d);ok=true;
+  }catch(e){status('Voice nahi bani: '+e.message)}
+  ac.close();lock(false);return ok;
+}
+async function record(){
+  let d;try{d=parse()}catch(e){return status(e.message)}
+  lock(true);voice=[];$('listen').innerHTML='';let stream,ac;const clips=[];
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+    ac=new AudioContext();
+    for(let i=0;i<d.steps.length;i++){
+      const rec=new MediaRecorder(stream),parts=[];rec.ondataavailable=e=>parts.push(e.data);const stopped=new Promise(r=>rec.onstop=r);
+      $('line').textContent=(i+1)+'/'+d.steps.length+': '+d.steps[i].say;
+      rec.start();await wait(300);
+      status('Jumla bolein, phir "Jumla khatam" dabayein.');$('stop').disabled=false;await new Promise(r=>$('stop').onclick=r);$('stop').disabled=true;
+      rec.stop();await stopped;
+      clips.push(clean(ac,await ac.decodeAudioData(await new Blob(parts).arrayBuffer())));
+    }
+    voice=clips;voiceReady(d);
+  }catch(e){status(e.name==='NotAllowedError'||e.name==='NotFoundError'?'Mic nahi mila. Permission Allow karein.':'Masla: '+e.message)}
+  stream&&stream.getTracks().forEach(t=>t.stop());ac&&ac.close();$('line').textContent='';$('stop').disabled=true;lock(false);
+}
+$('gen').onclick=generate;
+
+/* ===== music, effects, video ===== */
+function tone(ac,to,type,f1,f2,when,len,vol){const o=ac.createOscillator(),v=ac.createGain();o.type=type;o.frequency.setValueAtTime(f1,when);o.frequency.exponentialRampToValueAtTime(f2,when+len);
+  v.gain.setValueAtTime(.0001,when);v.gain.exponentialRampToValueAtTime(vol,when+.03);v.gain.exponentialRampToValueAtTime(.0001,when+len);o.connect(v).connect(to);o.start(when);o.stop(when+len+.05)}
+async function play(save){
+  let d;try{d=parse()}catch(e){return status(e.message)}
+  if(save&&voice.length!==d.steps.length&&!await generate())return;
+  const tl=timeline(d);
+  if(save&&tl.total>180)return status('Video 3 minute se lambi hai. Script choti karein.');
+  lock(true);$('out').innerHTML='';$('save').disabled=true;const ac=new AudioContext();
+  try{
+    await ac.resume();const dest=ac.createMediaStreamDestination(),to=save?dest:ac.destination;
+    let rec,type,chunks=[];
+    if(save){const stream=new MediaStream([...out.captureStream(30).getVideoTracks(),...dest.stream.getAudioTracks()]);
+      type=['video/mp4;codecs=avc1,mp4a.40.2','video/webm;codecs=vp9,opus','video/webm'].find(t=>MediaRecorder.isTypeSupported(t));
+      rec=new MediaRecorder(stream,{mimeType:type,videoBitsPerSecond:6e6});rec.ondataavailable=e=>e.data.size&&chunks.push(e.data)}
+    draw(d,0,tl);const t0=ac.currentTime+.1;rec&&rec.start(500);
+    const notes=[220,261.6,329.6,261.6,196,246.9,293.7,246.9];
+    for(let i=0;i*.6<tl.total-.7;i++)tone(ac,to,'sine',notes[i%8],notes[i%8],t0+i*.6,.7,.025);
+    tl.steps.forEach((s,i)=>{if(voice.length===d.steps.length){const v=ac.createBufferSource();v.buffer=voice[i];v.connect(to);v.start(t0+s.at)}
+      tone(ac,to,'triangle',500,900,t0+s.at,.15,.06);if(['dig','room','pool','floor2'].includes(d.steps[i].do))for(let k=0;k<5;k++)tone(ac,to,'square',110,45,t0+s.at+.3+k*.52,.13,.035)});
+    status(save?'Video ban rahi hai ('+Math.round(tl.total)+' sec). App change na karein.':'Preview...');
+    out.scrollIntoView({block:'center'});
+    const start=performance.now();
+    await new Promise(res=>(function step(){const time=(performance.now()-start)/1000;if(time>=tl.total)return res();draw(d,time,tl);requestAnimationFrame(step)})());
+    if(save){const stopped=new Promise(r=>rec.onstop=r);rec.stop();await stopped;
+      const ext=type.includes('mp4')?'mp4':'webm',blob=new Blob(chunks,{type});
+      const v=document.createElement('video');v.src=URL.createObjectURL(blob);v.controls=true;v.playsInline=true;v.style.width='100%';$('out').append(v);
+      $('save').disabled=false;$('save').onclick=()=>saveToPhone(blob,'short-'+Date.now()+'.'+ext)}
+    status(!save?'Preview khatam.':voice.length===d.steps.length?'Video tayyar hai, awaz ke saath. "Save to phone" dabayein.':'Video tayyar hai, lekin BINA bolne wali awaz. Awaz ke liye step 3 karke dobara banayein.');
+  }catch(e){status('Masla: '+e.message)}
+  ac.close();lock(false);
+}
+async function saveToPhone(blob,name){
+  $('save').disabled=true;status('Save ho rahi hai...');
+  let ok=Android.saveStart(name,blob.type.split(';')[0]);
+  for(let at=0;ok&&at<blob.size;at+=384*1024){
+    const url=await new Promise(r=>{const f=new FileReader();f.onload=()=>r(f.result);f.readAsDataURL(blob.slice(at,at+384*1024))});
+    ok=Android.saveChunk(url.slice(url.indexOf(',')+1));
+  }
+  ok=Android.saveEnd(ok)&&ok;
+  status(ok?'Save ho gayi: Gallery > Movies > Cutaway3D':'Save nahi hui. Storage check karein.');$('save').disabled=false;
+}
+$('make').onclick=()=>play(true);$('preview').onclick=()=>play(false);
+load();
+</script></body></html>
